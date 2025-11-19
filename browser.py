@@ -5,6 +5,7 @@ import ssl
 class URL:
     def __init__(self, url):
         self.sockets = {}
+        self.redirects = 0
 
         if url == "":
             url = "file://./index.html"
@@ -24,6 +25,9 @@ class URL:
 
         assert self.scheme in ["http", "https", "file", "data", "view-source"]
 
+        self.parse_url(url)
+
+    def parse_url(self, url):
         if self.scheme == "http":
             self.port = 80
         elif self.scheme == "https":
@@ -78,6 +82,7 @@ class URL:
         statusline = response.readline().decode("iso-8859-1")
         # print(statusline)
         version, status, explanation = statusline.split(" ", 2)
+        status = int(status)
         response_headers = {}
         while True:
             line = response.readline()
@@ -85,6 +90,23 @@ class URL:
                 break
             header, value = line.decode("iso-8859-1").strip().split(":", 1)
             response_headers[header.casefold()] = value.strip()
+
+        print(str(response_headers.items()))
+
+        if status > 299 and status < 400:
+            if self.redirects > 6:
+                return "Too many redirects"
+            self.redirects += 1
+            assert "location" in response_headers
+            url = response_headers.get("location", "")
+            assert url != ""
+            if url.startswith("/"):
+                url = self.host + url
+            else:
+                self.scheme, url = url.split("://", 1)
+            self.parse_url(url)
+            return self.request()
+
         assert "transfer-encoding" not in response_headers
         assert "content-encoding" not in response_headers
 
