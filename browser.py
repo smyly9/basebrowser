@@ -4,6 +4,8 @@ import ssl
 
 class URL:
     def __init__(self, url):
+        self.sockets = {}
+
         if url == "":
             url = "file://./index.html"
 
@@ -19,6 +21,7 @@ class URL:
             self.port = 80 if self.subscheme == "http" else 443
         else:
             self.scheme, url = url.split("://", 1)
+
         assert self.scheme in ["http", "https", "file", "data", "view-source"]
 
         if self.scheme == "http":
@@ -52,41 +55,47 @@ class URL:
             self.scheme = self.subscheme
             view_source = True
 
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
-        s.connect((self.host, self.port))
-
-        if self.scheme == "https":
-            ctx = ssl.create_default_context()
-            s = ctx.wrap_socket(s, server_hostname=self.host)
+        s = None
+        sid = f"{self.host}:{self.port}"
+        if self.sockets.get(sid, None) is not None:
+            s = self.sockets[sid]
+        else:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+            s.connect((self.host, self.port))
+            if self.scheme == "https":
+                ctx = ssl.create_default_context()
+                s = ctx.wrap_socket(s, server_hostname=self.host)
+            self.sockets[sid] = s
 
         request = f"GET {self.path} HTTP/1.1\r\n"
         request += f"Host: {self.host}\r\n"
-        request += "Connection: close\r\n"
+        request += "Connection: keep-alive\r\n"
         request += "User-Agent: Browsy-1.0\r\n"
         request += "\r\n"
 
         s.send(request.encode("utf8"))
-        response = s.makefile("r", encoding="utf8", newline="\r\n")
-        statusline = response.readline()
+        response = s.makefile("rb")
+        statusline = response.readline().decode("iso-8859-1")
         # print(statusline)
         version, status, explanation = statusline.split(" ", 2)
         response_headers = {}
         while True:
             line = response.readline()
-            if line == "\r\n":
+            if line in [b"\r\n", b"\n", b""]:
                 break
-            header, value = line.split(":", 1)
+            header, value = line.decode("iso-8859-1").strip().split(":", 1)
             response_headers[header.casefold()] = value.strip()
         assert "transfer-encoding" not in response_headers
         assert "content-encoding" not in response_headers
 
-        content = response.read()
-        s.close()
-        return (
-            content
-            if not view_source
-            else content.replace("<", "&lt;").replace(">", "&gt;")
-        )
+        content_length = int(response_headers.get("content-length", "0"))
+        content = response.read(content_length)
+        # s.close()
+        content = content.decode("utf-8", errors="replace")
+        if view_source:
+            return content.replace("<", "&lt;").replace(">", "&gt;")
+        else:
+            return content
 
 
 def show(body):
