@@ -1,12 +1,13 @@
 import socket
 import ssl
+from diskcache import Cache
 
 
 class URL:
     def __init__(self, url):
         self.sockets = {}
         self.redirects = 0
-
+        self.cache = Cache("./")
         if url == "":
             url = "file://./index.html"
 
@@ -59,41 +60,90 @@ class URL:
             self.scheme = self.subscheme
             view_source = True
 
-        s = None
-        sid = f"{self.host}:{self.port}"
-        if self.sockets.get(sid, None) is not None:
-            s = self.sockets[sid]
+        url = f"{self.scheme}://{self.host}{self.path}"
+        cached = self.cache.get(url, None)
+        content = ""
+        if cached is not None:
+            status = cached["status"]
+            # print(f"cached {status}")
+            match status:
+                case [200, 404]:
+                    content = cached["content"]
+                case 301:
+                    response_headers = cached["headers"]
+                case _:
+                    content = cached["content"]
+
         else:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
-            s.connect((self.host, self.port))
-            if self.scheme == "https":
-                ctx = ssl.create_default_context()
-                s = ctx.wrap_socket(s, server_hostname=self.host)
-            self.sockets[sid] = s
+            s = None
+            sid = f"{self.host}:{self.port}"
+            if self.sockets.get(sid, None) is not None:
+                s = self.sockets[sid]
+            else:
+                s = socket.socket(
+                    socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP
+                )
+                s.connect((self.host, self.port))
+                if self.scheme == "https":
+                    ctx = ssl.create_default_context()
+                    s = ctx.wrap_socket(s, server_hostname=self.host)
+                self.sockets[sid] = s
 
-        request = f"GET {self.path} HTTP/1.1\r\n"
-        request += f"Host: {self.host}\r\n"
-        request += "Connection: keep-alive\r\n"
-        request += "User-Agent: Browsy-1.0\r\n"
-        request += "\r\n"
+            request = f"GET {self.path} HTTP/1.1\r\n"
+            request += f"Host: {self.host}\r\n"
+            request += "Connection: keep-alive\r\n"
+            request += "User-Agent: Browsy-1.0\r\n"
+            request += "\r\n"
 
-        s.send(request.encode("utf8"))
-        response = s.makefile("rb")
-        statusline = response.readline().decode("iso-8859-1")
-        # print(statusline)
-        version, status, explanation = statusline.split(" ", 2)
-        status = int(status)
-        response_headers = {}
-        while True:
-            line = response.readline()
-            if line in [b"\r\n", b"\n", b""]:
-                break
-            header, value = line.decode("iso-8859-1").strip().split(":", 1)
-            response_headers[header.casefold()] = value.strip()
+            s.send(request.encode("utf8"))
+            response = s.makefile("rb")
+            statusline = response.readline().decode("iso-8859-1")
+            # print(statusline)
+            version, status, explanation = statusline.split(" ", 2)
+            status = int(status)
+            response_headers = {}
+            while True:
+                line = response.readline()
+                if line in [b"\r\n", b"\n", b""]:
+                    break
+                header, value = line.decode("iso-8859-1").strip().split(":", 1)
+                response_headers[header.casefold()] = value.strip()
 
-        print(str(response_headers.items()))
+            cache_directives = response_headers.get("cache-control", "").split(",")
+            no_store = False
+            max_age = -1
+            for cd in cache_directives:
+                if cd.strip().startswith("max-age"):
+                    max_age = int(cd.split("=")[1])
+                else:
+                    # cd.strip() == "no-store":
+                    no_store = True
+            # print(str(response_headers.items()), end="\n\n")
 
-        if status > 299 and status < 400:
+            assert "transfer-encoding" not in response_headers
+            assert "content-encoding" not in response_headers
+
+            content_length = int(response_headers.get("content-length", "0"))
+            content = response.read(content_length)
+
+            if content_length == 0 and status != 200:
+                content = explanation
+            else:
+                content = content.decode("utf-8", errors="replace")
+
+            if status in [200, 301, 404] and not no_store:
+                obj = {
+                    "status": status,
+                    "headers": response_headers,
+                    "content": content,
+                }
+                self.cache.add(
+                    url,
+                    obj,
+                    expire=max_age if max_age > 0 else None,
+                )
+
+        if status > 300 and status < 400:
             if self.redirects > 6:
                 return "Too many redirects"
             self.redirects += 1
@@ -106,14 +156,6 @@ class URL:
                 self.scheme, url = url.split("://", 1)
             self.parse_url(url)
             return self.request()
-
-        assert "transfer-encoding" not in response_headers
-        assert "content-encoding" not in response_headers
-
-        content_length = int(response_headers.get("content-length", "0"))
-        content = response.read(content_length)
-        # s.close()
-        content = content.decode("utf-8", errors="replace")
         if view_source:
             return content.replace("<", "&lt;").replace(">", "&gt;")
         else:

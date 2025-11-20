@@ -1,2 +1,4 @@
 .vscode
 index.html
+cache*
+.venv
