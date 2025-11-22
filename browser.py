@@ -1,6 +1,7 @@
 import socket
 import ssl
 from diskcache import Cache
+import gzip
 
 
 class URL:
@@ -92,6 +93,7 @@ class URL:
             request = f"GET {self.path} HTTP/1.1\r\n"
             request += f"Host: {self.host}\r\n"
             request += "Connection: keep-alive\r\n"
+            request += "Accept-Encoding: gzip\r\n"
             request += "User-Agent: Browsy-1.0\r\n"
             request += "\r\n"
 
@@ -120,16 +122,31 @@ class URL:
                     no_store = True
             # print(str(response_headers.items()), end="\n\n")
 
-            assert "transfer-encoding" not in response_headers
-            assert "content-encoding" not in response_headers
+            content = b""
+            if "transfer-encoding" in response_headers:
+                assert response_headers["transfer-encoding"] == "chunked"
+                while True:
+                    size_line = response.readline().strip()
+                    size = int(size_line, 16)
+                    if size == 0:
+                        response.readline()
+                        break
+                    content += response.read(size)
+                    response.readline()
 
-            content_length = int(response_headers.get("content-length", "0"))
-            content = response.read(content_length)
+                content_length = len(content)
+            else:
+                content_length = int(response_headers.get("content-length", "0"))
+                content = response.read(content_length)
 
             if content_length == 0 and status != 200:
                 content = explanation
             else:
-                content = content.decode("utf-8", errors="replace")
+                encoding = response_headers.get("content-encoding", None)
+                if encoding == "gzip":
+                    content = gzip.decompress(content).decode("utf-8")
+                else:
+                    content = content.decode("utf-8", errors="replace")
 
             if status in [200, 301, 404] and not no_store:
                 obj = {
