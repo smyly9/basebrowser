@@ -2,6 +2,73 @@ import socket
 import ssl
 from diskcache import Cache
 import gzip
+import tkinter
+
+WINDOW_HEIGHT = 720
+SCROLL_STEP = 50
+WINDOW_WIDTH = 1280
+HSTEP, VSTEP = 13, 18
+
+
+class Browser:
+    def __init__(self):
+        self.window = tkinter.Tk()
+        self.canvas = tkinter.Canvas(
+            self.window, height=WINDOW_HEIGHT, width=WINDOW_WIDTH
+        )
+        self.scroll = 0
+        self.content_height = 0
+        self.window.bind("<Down>", self.scrolldown)
+        self.window.bind("<Up>", self.scrollup)
+        self.window.bind("<MouseWheel>", self.mouse_wheel)
+        self.window.bind("<Button-4>", self.mouse_wheel)
+        self.window.bind("<Button-5>", self.mouse_wheel)
+        self.canvas.pack()
+
+    def load(self, url):
+        body = url.request()
+        text = lex(body)
+        self.display_list = layout(text)
+        self.content_height = (
+            0 if len(self.display_list) == 0 else self.display_list[-1][1]
+        )
+        self.draw()
+
+    def draw(self):
+        self.canvas.delete("all")
+        scrollbar_size = int((WINDOW_HEIGHT / self.content_height) * WINDOW_HEIGHT)
+        scrollbar_y = int((self.scroll / self.content_height) * WINDOW_HEIGHT)
+        self.canvas.create_rectangle(
+            WINDOW_WIDTH - HSTEP, 0, WINDOW_WIDTH, WINDOW_HEIGHT
+        )
+        self.canvas.create_rectangle(
+            WINDOW_WIDTH - HSTEP + 2,
+            scrollbar_y + 2,
+            WINDOW_WIDTH - 2,
+            scrollbar_y + scrollbar_size - 2,
+            fill="#000000",
+        )
+        for x, y, c in self.display_list:
+            if y < self.scroll or y > self.scroll + WINDOW_HEIGHT:
+                continue
+            self.canvas.create_text(x, y - self.scroll, text=c)
+
+    def scrolldown(self, e):
+        self.scroll += (
+            SCROLL_STEP if self.scroll + SCROLL_STEP < self.content_height else 0
+        )
+        self.draw()
+
+    def scrollup(self, e):
+        self.scroll -= SCROLL_STEP
+        self.scroll = 0 if self.scroll < 0 else self.scroll
+        self.draw()
+
+    def mouse_wheel(self, e):
+        if e.num == 4 or e.delta < 0:
+            self.scrollup(e)
+        elif e.num == 5 or e.delta > 0:
+            self.scrolldown(e)
 
 
 class URL:
@@ -179,7 +246,20 @@ class URL:
             return content
 
 
-def show(body):
+def layout(text):
+    display_list = []
+    cursor_x, cursor_y = HSTEP, VSTEP
+    for c in text:
+        display_list.append((cursor_x, cursor_y, c))
+        cursor_x += HSTEP
+        if cursor_x > WINDOW_WIDTH - HSTEP:
+            cursor_y += VSTEP
+            cursor_x = HSTEP
+    return display_list
+
+
+def lex(body):
+    text = ""
     in_tag = False
     in_entity = False
     entity_acc = ""
@@ -194,18 +274,15 @@ def show(body):
             entity_acc += c
         elif in_entity and c == ";":
             in_entity = False
-            print("<" if entity_acc == "lt" else ">", end="")
+            text += "<" if entity_acc == "lt" else ">"
             entity_acc = ""
         elif not in_tag:
-            print(c, end="")
-
-
-def load(url):
-    body = url.request()
-    show(body)
+            text += c
+    return text
 
 
 if __name__ == "__main__":
     import sys
 
-    load(URL(sys.argv[1]))
+    Browser().load(URL(sys.argv[1]))
+    tkinter.mainloop()
