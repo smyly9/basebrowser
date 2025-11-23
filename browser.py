@@ -12,6 +12,8 @@ HSTEP, VSTEP = 13, 18
 
 class Browser:
     def __init__(self):
+        self.window_height = WINDOW_HEIGHT
+        self.window_width = WINDOW_WIDTH
         self.window = tkinter.Tk()
         self.canvas = tkinter.Canvas(
             self.window, height=WINDOW_HEIGHT, width=WINDOW_WIDTH
@@ -23,35 +25,54 @@ class Browser:
         self.window.bind("<MouseWheel>", self.mouse_wheel)
         self.window.bind("<Button-4>", self.mouse_wheel)
         self.window.bind("<Button-5>", self.mouse_wheel)
+        self.window.bind("<Configure>", self.resize)
         self.canvas.pack()
 
     def load(self, url):
         body = url.request()
-        text = lex(body)
-        self.display_list = layout(text)
+        self.text = lex(body)
+        self.load_display()
+        self.draw()
+
+    def load_display(self):
+        self.display_list = self.layout(self.text)
         self.content_height = (
             0 if len(self.display_list) == 0 else self.display_list[-1][1]
         )
-        self.draw()
 
-    def draw(self):
-        self.canvas.delete("all")
-        scrollbar_size = int((WINDOW_HEIGHT / self.content_height) * WINDOW_HEIGHT)
-        scrollbar_y = int((self.scroll / self.content_height) * WINDOW_HEIGHT)
+    def draw_scrollbar(self):
+        scrollbar_size = int(
+            (self.window_height / self.content_height) * self.window_height
+        )
+        if scrollbar_size < 10:
+            scrollbar_size = 10
+        scrollbar_y = int((self.scroll / self.content_height) * self.window_height)
         self.canvas.create_rectangle(
-            WINDOW_WIDTH - HSTEP, 0, WINDOW_WIDTH, WINDOW_HEIGHT
+            self.window_width - HSTEP, 0, self.window_width, self.window_height
         )
         self.canvas.create_rectangle(
-            WINDOW_WIDTH - HSTEP + 2,
+            self.window_width - HSTEP + 3,
             scrollbar_y + 2,
-            WINDOW_WIDTH - 2,
+            self.window_width - 2,
             scrollbar_y + scrollbar_size - 2,
             fill="#000000",
         )
+
+    def draw(self):
+        self.canvas.delete("all")
+        self.draw_scrollbar()
         for x, y, c in self.display_list:
-            if y < self.scroll or y > self.scroll + WINDOW_HEIGHT:
+            if y < self.scroll or y > self.scroll + self.window_height:
                 continue
             self.canvas.create_text(x, y - self.scroll, text=c)
+
+    def resize(self, e):
+        print(e.height, e.width)
+        self.window_height = e.height
+        self.window_width = e.width
+        self.canvas.pack(fill=tkinter.BOTH, expand=1)
+        self.load_display()
+        self.draw()
 
     def scrolldown(self, e):
         self.scroll += (
@@ -69,6 +90,22 @@ class Browser:
             self.scrollup(e)
         elif e.num == 5 or e.delta > 0:
             self.scrolldown(e)
+
+    def layout(self, text):
+        display_list = []
+        cursor_x, cursor_y = HSTEP, VSTEP
+        for c in text:
+            display_list.append((cursor_x, cursor_y, c))
+            if c == "\n":
+                # cursor_y += int(VSTEP * 1.1)
+                cursor_y += VSTEP
+                cursor_x = HSTEP
+            else:
+                cursor_x += HSTEP
+                if cursor_x > self.window_width - HSTEP - 5:
+                    cursor_y += VSTEP
+                    cursor_x = HSTEP
+        return display_list
 
 
 class URL:
@@ -244,18 +281,6 @@ class URL:
             return content.replace("<", "&lt;").replace(">", "&gt;")
         else:
             return content
-
-
-def layout(text):
-    display_list = []
-    cursor_x, cursor_y = HSTEP, VSTEP
-    for c in text:
-        display_list.append((cursor_x, cursor_y, c))
-        cursor_x += HSTEP
-        if cursor_x > WINDOW_WIDTH - HSTEP:
-            cursor_y += VSTEP
-            cursor_x = HSTEP
-    return display_list
 
 
 def lex(body):
