@@ -20,6 +20,7 @@ class Browser:
         )
         self.scroll = 0
         self.content_height = 0
+        self.image_cache = {}
         self.window.bind("<Down>", self.scrolldown)
         self.window.bind("<Up>", self.scrollup)
         self.window.bind("<MouseWheel>", self.mouse_wheel)
@@ -60,14 +61,26 @@ class Browser:
 
     def draw(self):
         self.canvas.delete("all")
-        self.draw_scrollbar()
+        if self.content_height >= self.window_height - VSTEP:
+            self.draw_scrollbar()
         for x, y, c in self.display_list:
             if y < self.scroll or y > self.scroll + self.window_height:
                 continue
-            self.canvas.create_text(x, y - self.scroll, text=c)
+            if len(c) > 1:
+                img_path = f"res/openmojiog/{c}.png"
+                image = self.image_cache.get(img_path, None)
+                if image is None:
+                    image = tkinter.PhotoImage(
+                        file=img_path,
+                    )
+                    self.image_cache[img_path] = image
+
+                self.canvas.create_image(x, y, image=image, anchor="c")
+                # print(f"res/openmoji/{c}.png")
+            else:
+                self.canvas.create_text(x, y - self.scroll, text=c)
 
     def resize(self, e):
-        print(e.height, e.width)
         self.window_height = e.height
         self.window_width = e.width
         self.canvas.pack(fill=tkinter.BOTH, expand=1)
@@ -76,7 +89,9 @@ class Browser:
 
     def scrolldown(self, e):
         self.scroll += (
-            SCROLL_STEP if self.scroll + SCROLL_STEP < self.content_height else 0
+            SCROLL_STEP
+            if (self.scroll + self.window_height) < self.content_height
+            else 0
         )
         self.draw()
 
@@ -92,20 +107,127 @@ class Browser:
             self.scrolldown(e)
 
     def layout(self, text):
-        display_list = []
+        print(self.window_width)
         cursor_x, cursor_y = HSTEP, VSTEP
+        display_list = []
+        emoji_started = False
+        emoji_acc = []
+        emoji_pos = (0, 0)
+        last_type = 0
         for c in text:
-            display_list.append((cursor_x, cursor_y, c))
-            if c == "\n":
-                # cursor_y += int(VSTEP * 1.1)
-                cursor_y += VSTEP
-                cursor_x = HSTEP
+            cp = ord(c)
+            emoji_type = is_emoji(cp)
+            if emoji_type:
+                if not emoji_started:
+                    emoji_pos = (cursor_x, cursor_y)
+                    # print((emoji_pos[0], emoji_pos[1], emoji_acc))
+                    # print((cursor_x, cursor_y, emoji_acc))
+                    cursor_x += HSTEP
+                    if cursor_x > self.window_width - HSTEP - 5:
+                        cursor_y += VSTEP
+                        cursor_x = HSTEP
+                emoji_started = True
+                match emoji_type:
+                    case 1:
+                        if len(emoji_acc) > 0 and last_type != 2:
+                            display_list.append(
+                                (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
+                            )
+                            emoji_acc = [format(cp, "X")]
+                            emoji_pos = (cursor_x, cursor_y)
+                            cursor_x += HSTEP
+                            if cursor_x > self.window_width - HSTEP - 5:
+                                cursor_y += VSTEP
+                                cursor_x = HSTEP
+                        else:
+                            emoji_acc.append(format(cp, "X"))
+                        last_type = 1
+                    case 2:
+                        last_type = 2
+                        emoji_acc.append(format(cp, "X"))
+                    case 3:
+                        last_type = 3
+                        emoji_acc.append(format(cp, "X"))
+                    case 4:
+                        if last_type == 4:
+                            emoji_acc.append(format(cp, "X"))
+                            emoji_started = False
+                            last_type = 0
+                            display_list.append(
+                                (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
+                            )
+                            emoji_acc = []
+                        else:
+                            if len(emoji_acc) > 0:
+                                display_list.append(
+                                    (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
+                                )
+                                emoji_pos = (cursor_x, cursor_y)
+                                cursor_x += HSTEP
+                                if cursor_x > self.window_width - HSTEP - 5:
+                                    cursor_y += VSTEP
+                                    cursor_x = HSTEP
+                            last_type = 4
+                            emoji_acc = [format(cp, "X")]
             else:
-                cursor_x += HSTEP
-                if cursor_x > self.window_width - HSTEP - 5:
+                if emoji_started:
+                    emoji_started = False
+                    display_list.append(
+                        (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
+                    )
+                    emoji_acc = []
+
+                display_list.append((cursor_x, cursor_y, c))
+                if c == "\n":
+                    # cursor_y += int(VSTEP * 1.1)
                     cursor_y += VSTEP
                     cursor_x = HSTEP
+                else:
+                    cursor_x += HSTEP
+                    if cursor_x > self.window_width - HSTEP - 5:
+                        cursor_y += VSTEP
+                        cursor_x = HSTEP
+        if emoji_started:
+            display_list.append((emoji_pos[0], emoji_pos[1], "-".join(emoji_acc)))
+
         return display_list
+
+
+def is_emoji(cp: int):
+    """
+    ### Returns if the character value is an emoji\n
+    0 - not emoji\n
+    1 - normal emoji\n
+    2 - ZWJ (zero-width joiner)\n
+    3 - skin tone/variation modifiers and tags\n
+    4 - regional indicator symbols
+    """
+    if cp == 0x200D:
+        return 2
+
+    if cp == 0xFE0F or (0x1F3FB <= cp <= 0x1F3FF):
+        return 3
+
+    if cp == 0x20E3:
+        return 3
+
+    if 0xE0020 <= cp <= 0xE007F:
+        return 3
+
+    if 0x1F1E6 <= cp <= 0x1F1FF:
+        return 4
+
+    if (
+        0x1F600 <= cp <= 0x1F64F
+        or 0x1F300 <= cp <= 0x1F5FF
+        or 0x1F680 <= cp <= 0x1F6FF
+        or 0x1F900 <= cp <= 0x1F9FF
+        or 0x2600 <= cp <= 0x26FF
+        or 0x2700 <= cp <= 0x27BF
+    ):
+        return 1
+
+    return 0
 
 
 class URL:
