@@ -12,6 +12,102 @@ WINDOW_WIDTH = 1280
 HSTEP, VSTEP = 13, 18
 LINESPACE_MULT = 1.2
 PARAGRAPH_MULT = 1.25
+FONTS = {}
+
+
+def get_font(size, weight, style):
+    key = size, weight, style
+    if key not in FONTS:
+        font = tkinter.font.Font(size=size, slant=style, weight=weight)
+        label = tkinter.Label(font=font)
+        FONTS[key] = (font, label)
+        return font
+    return FONTS[key][0]
+
+
+class Text:
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self) -> str:
+        return "Text " + self.text
+
+
+class Tag:
+    def __init__(self, tag):
+        self.tag = tag
+
+    def __str__(self) -> str:
+        return "Tag " + self.tag
+
+
+class Emoji:
+    def __init__(self, emoji):
+        self.emoji = emoji
+
+    def __str__(self) -> str:
+        return "Emoji " + self.emoji
+
+
+class Layout:
+    def __init__(self, tokens: list, width: int) -> None:
+        self.display_list = []
+        self.cursor_x = HSTEP
+        self.cursor_y = VSTEP
+        self.window_width = width
+        self.weight = "normal"
+        self.style = "roman"
+        self.size = 12
+        self.update_constants()
+        for token in tokens:
+            self.token(token)
+
+    def update_constants(self):
+        font = tkinter.font.Font(
+            size=self.size,
+            weight=self.weight,
+            slant=self.style,
+        )
+        self.constants = {"sw": font.measure(" "), "ls": font.metrics("linespace")}
+
+    def token(self, token):
+        if isinstance(token, Text):
+            for word in token.text.split():
+                self.word(word)
+        elif isinstance(token, Emoji):
+            self.emoji(token.emoji)
+        elif token.tag == "i":
+            self.style = "italic"
+        elif token.tag == "/i":
+            self.style = "roman"
+        elif token.tag == "b":
+            self.weight = "bold"
+        elif token.tag == "/b":
+            self.weight = "normal"
+        elif token.tag == "big":
+            self.size += 4
+        elif token.tag == "/big":
+            self.size -= 4
+        elif token.tag == "small":
+            self.size -= 2
+        elif token.tag == "/small":
+            self.size += 2
+
+    def word(self, word):
+        font = get_font(self.size, self.weight, self.style)
+        w = font.measure(word)
+        if self.cursor_x + w > self.window_width - HSTEP - 5:
+            self.cursor_y += self.constants["ls"] * LINESPACE_MULT
+            self.cursor_x = HSTEP
+        self.display_list.append((self.cursor_x, self.cursor_y, word, False, font))
+        self.cursor_x += w + self.constants["sw"]
+
+    def emoji(self, emoji):
+        self.display_list.append((self.cursor_x, self.cursor_y, emoji, True, None))
+        self.cursor_x += 24
+        if self.cursor_x > self.window_width - HSTEP - 5:
+            self.cursor_y += self.constants["ls"] * LINESPACE_MULT
+            self.cursor_x = HSTEP
 
 
 class Browser:
@@ -24,7 +120,7 @@ class Browser:
         self.scroll = 0
         self.content_height = 0
         self.image_cache = {}
-        self.font = tkinter.font.Font()
+        self.font = tkinter.font.Font(size=16)
         self.window.bind("<Down>", self.scrolldown)
         self.window.bind("<Up>", self.scrollup)
         self.window.bind("<MouseWheel>", self.mouse_wheel)
@@ -35,15 +131,12 @@ class Browser:
 
     def load(self, url):
         body = url.request()
-        self.text = lex(body)
+        self.tokens = lex(body)
         self.load_display()
         self.draw()
 
     def load_display(self):
-        self.display_list = self.layout(self.text)
-        # if not self.once:
-        # print(self.display_list)
-        self.once = True
+        self.display_list = Layout(self.tokens, self.window_width).display_list
         self.content_height = 0 if len(self.display_list) == 0 else self.display_list[-1][1]
 
     def draw_scrollbar(self):
@@ -64,11 +157,11 @@ class Browser:
         self.canvas.delete("all")
         if self.content_height >= self.window_height - VSTEP:
             self.draw_scrollbar()
-        for x, y, w, e in self.display_list:
+        for x, y, w, e, f in self.display_list:
             if y < self.scroll or y > self.scroll + self.window_height:
                 continue
             if e:
-                img_path = f"res/openmoji/{w}.png"
+                img_path = f"res/openmojiog/{w}.png"
                 image = self.image_cache.get(img_path, None)
                 if image is None:
                     image = tkinter.PhotoImage(
@@ -76,9 +169,9 @@ class Browser:
                     )
                     self.image_cache[img_path] = image
 
-                self.canvas.create_image(x, y, image=image, anchor="nw")
+                self.canvas.create_image(x, y, image=image, anchor="w")
             else:
-                self.canvas.create_text(x, y - self.scroll, text=w, anchor="nw")
+                self.canvas.create_text(x, y - self.scroll, text=w, anchor="w", font=f)
 
     def resize(self, e):
         if hasattr(self.window, "_after_id"):
@@ -96,6 +189,7 @@ class Browser:
     def scrolldown(self, e):
         self.scroll += SCROLL_STEP if (self.scroll + self.window_height) < self.content_height else 0
         self.draw()
+        print("sd")
 
     def scrollup(self, e):
         self.scroll -= SCROLL_STEP
@@ -107,211 +201,6 @@ class Browser:
             self.scrollup(e)
         elif e.num == 5 or e.delta > 0:
             self.scrolldown(e)
-
-    def layout2(self, text):
-        #     cursor_x, cursor_y = HSTEP, VSTEP
-        #     display_list = []
-        #     emoji_started = False
-        #     emoji_acc = []
-        #     emoji_pos = (0, 0)
-        #     last_type = 0
-        #     for c in text:
-        #         cp = ord(c)
-        #         emoji_type = is_emoji(cp)
-        #         if emoji_type:
-        #             if not emoji_started:
-        #                 emoji_pos = (cursor_x, cursor_y)
-        #                 # print((emoji_pos[0], emoji_pos[1], emoji_acc))
-        #                 # print((cursor_x, cursor_y, emoji_acc))
-        #                 cursor_x += HSTEP
-        #                 if cursor_x > self.window_width - HSTEP - 5:
-        #                     cursor_y += VSTEP
-        #                     cursor_x = HSTEP
-        #             emoji_started = True
-        #             match emoji_type:
-        #                 case 1:
-        #                     if len(emoji_acc) > 0 and last_type != 2:
-        #                         display_list.append(
-        #                             (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
-        #                         )
-        #                         emoji_acc = [format(cp, "X")]
-        #                         emoji_pos = (cursor_x, cursor_y)
-        #                         cursor_x += HSTEP
-        #                         if cursor_x > self.window_width - HSTEP - 5:
-        #                             cursor_y += VSTEP
-        #                             cursor_x = HSTEP
-        #                     else:
-        #                         emoji_acc.append(format(cp, "X"))
-        #                     last_type = 1
-        #                 case 2:
-        #                     last_type = 2
-        #                     emoji_acc.append(format(cp, "X"))
-        #                 case 3:
-        #                     last_type = 3
-        #                     emoji_acc.append(format(cp, "X"))
-        #                 case 4:
-        #                     if last_type == 4:
-        #                         emoji_acc.append(format(cp, "X"))
-        #                         emoji_started = False
-        #                         last_type = 0
-        #                         display_list.append(
-        #                             (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
-        #                         )
-        #                         emoji_acc = []
-        #                     else:
-        #                         if len(emoji_acc) > 0:
-        #                             display_list.append(
-        #                                 (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
-        #                             )
-        #                             emoji_pos = (cursor_x, cursor_y)
-        #                             cursor_x += HSTEP
-        #                             if cursor_x > self.window_width - HSTEP - 5:
-        #                                 cursor_y += VSTEP
-        #                                 cursor_x = HSTEP
-        #                         last_type = 4
-        #                         emoji_acc = [format(cp, "X")]
-        #         else:
-        #             if emoji_started:
-        #                 emoji_started = False
-        #                 display_list.append(
-        #                     (emoji_pos[0], emoji_pos[1], "-".join(emoji_acc))
-        #                 )
-        #                 emoji_acc = []
-
-        #             display_list.append((cursor_x, cursor_y, c))
-
-        #             if c == "\n":
-        #                 # cursor_y += int(VSTEP * 1.1)
-        #                 cursor_y += VSTEP
-        #                 cursor_x = HSTEP
-        #             else:
-        #                 cursor_x += HSTEP
-        #                 if cursor_x > self.window_width - HSTEP - 5:
-        #                     cursor_y += VSTEP
-        #                     cursor_x = HSTEP
-        #     if emoji_started:
-        #         display_list.append((emoji_pos[0], emoji_pos[1], "-".join(emoji_acc)))
-
-        #     return display_list
-        pass
-
-    def layout(self, text):
-        cursor_x, cursor_y = HSTEP, VSTEP
-        cursor = [HSTEP, VSTEP]
-        display_list = []
-        constants = {"sw": self.font.measure(" "), "ls": self.font.metrics("linespace")}
-        for word in text.split():
-            has_emoji = False
-            for c in word:
-                cp = ord(c)
-                emoji_type = is_emoji(cp)
-                # if not self.once:
-                # print(f"{c} {emoji_type}, ", end="")
-                if emoji_type != 0:
-                    has_emoji = True
-                    break
-
-            if has_emoji:
-                cursor = [cursor_x, cursor_y]
-                self.handle_emoji_word(word, cursor, display_list, self.font, constants)
-                cursor_x = cursor[0] + constants["sw"]
-                cursor_y = cursor[1]
-
-                print(word, display_list[-3:-1])
-            else:
-                w = self.font.measure(word)
-
-                # if c == "\n":
-                #     # cursor_y += int(VSTEP * 1.1)
-                #     cursor_y += constants["ls"] * PARAGRAPH_MULT
-                #     cursor_x = HSTEP
-                # else:
-                if cursor_x + w > self.window_width - HSTEP - 5:
-                    cursor_y += constants["ls"] * LINESPACE_MULT
-                    cursor_x = HSTEP
-                display_list.append((cursor_x, cursor_y, word, False))
-                cursor_x += w + constants["sw"]
-
-        return display_list
-
-    def handle_emoji_word(self, word: str, cursor: list, display_list: list, font: tkinter.font.Font, constants: dict):
-        emoji_started = False
-        emoji_acc = []
-        emoji_pos = (0, 0)
-        last_type = 0
-        for c in word:
-            cp = ord(c)
-            emoji_type = is_emoji(cp)
-            if emoji_type:
-                if not emoji_started:
-                    emoji_pos = (cursor[0], cursor[1])
-                    cursor[0] += HSTEP
-                    if cursor[0] > self.window_width - HSTEP - 5:
-                        cursor[1] += constants["ls"] * LINESPACE_MULT
-                        cursor[0] = HSTEP
-                emoji_started = True
-                match emoji_type:
-                    case 1:
-                        if len(emoji_acc) > 0 and last_type != 2:
-                            display_list.append((emoji_pos[0], emoji_pos[1], "-".join(emoji_acc), True))
-                            emoji_acc = [format(cp, "X")]
-                            emoji_pos = (cursor[0], cursor[1])
-                            cursor[0] += HSTEP
-                            if cursor[0] > self.window_width - HSTEP - 5:
-                                cursor[1] += constants["ls"] * LINESPACE_MULT
-                                cursor[0] = HSTEP
-                        else:
-                            emoji_acc.append(format(cp, "X"))
-                        last_type = 1
-                    case 2:
-                        last_type = 2
-                        emoji_acc.append(format(cp, "X"))
-                    case 3:
-                        last_type = 3
-                        emoji_acc.append(format(cp, "X"))
-                    case 4:
-                        if last_type == 4 and not (emoji_acc[0] == "1F1E6" and cp == 0x1F1E6):
-                            emoji_acc.append(format(cp, "X"))
-                            emoji_started = False
-                            last_type = 0
-                            display_list.append((emoji_pos[0], emoji_pos[1], "-".join(emoji_acc), True))
-                            emoji_acc = []
-                        else:
-                            if len(emoji_acc) > 0:
-                                display_list.append(
-                                    (
-                                        emoji_pos[0],
-                                        emoji_pos[1],
-                                        "-".join(emoji_acc),
-                                        True,
-                                    )
-                                )
-                                emoji_pos = (cursor[0], cursor[1])
-                                cursor[0] += HSTEP
-                                if cursor[0] > self.window_width - HSTEP - 5:
-                                    cursor[1] += constants["ls"] * LINESPACE_MULT
-                                    cursor[0] = HSTEP
-                            last_type = 4
-                            emoji_acc = [format(cp, "X")]
-            else:
-                if emoji_started:
-                    emoji_started = False
-                    display_list.append((emoji_pos[0], emoji_pos[1], "-".join(emoji_acc), True))
-                    emoji_acc = []
-
-                display_list.append((cursor[0], cursor[1], c, False))
-
-                if c == "\n":
-                    # cursor_y += int(VSTEP * 1.1)
-                    cursor[1] += constants["ls"] * PARAGRAPH_MULT
-                    cursor[0] = HSTEP
-                else:
-                    cursor[0] += font.measure(c)
-                    if cursor[0] > self.window_width - HSTEP - 5:
-                        cursor[1] += constants["ls"] * LINESPACE_MULT
-                        cursor[0] = HSTEP
-        if emoji_started:
-            display_list.append((emoji_pos[0], emoji_pos[1], "-".join(emoji_acc), True))
 
 
 def is_emoji(cp: int):
@@ -542,27 +431,81 @@ class URL:
             return ""
 
 
-def lex(body):
-    text = ""
+def lex(body: str):
+    buffer = ""
     in_tag = False
     in_entity = False
+    last_emoji = 0
+    emoji_acc = []
     entity_acc = ""
+    out = []
     for c in body:
         if c == "<":
             in_tag = True
+            if buffer:
+                out.append(Text(buffer))
+                buffer = ""
         elif c == ">":
             in_tag = False
+            out.append(Tag(buffer))
+            buffer = ""
         elif c == "&":
             in_entity = True
         elif in_entity and c != ";":
             entity_acc += c
+            if len(entity_acc) >= 5:
+                in_entity = False
+                buffer += "&" + entity_acc
+                out.append(Text(buffer))
+                entity_acc = buffer = ""
         elif in_entity and c == ";":
             in_entity = False
-            text += "<" if entity_acc == "lt" else ">"
-            entity_acc = ""
-        elif not in_tag:
-            text += c
-    return text
+            buffer = "<" if entity_acc == "lt" else ">"
+            out.append(Text(buffer))
+            entity_acc = buffer = ""
+        else:
+            cp = ord(c)
+            typ = is_emoji(cp)
+            if typ:
+                if buffer:
+                    out.append(Text(buffer))
+                    buffer = ""
+                match typ:
+                    case 1:
+                        if len(emoji_acc) and last_emoji != 2:
+                            out.append(Emoji("-".join(emoji_acc)))
+                            emoji_acc = [format(cp, "X")]
+                        else:
+                            emoji_acc.append(format(cp, "X"))
+                        last_emoji = 1
+                    case 2:
+                        last_emoji = 2
+                        emoji_acc.append(format(cp, "X"))
+                    case 3:
+                        last_emoji = 3
+                        emoji_acc.append(format(cp, "X"))
+                    case 4:
+                        emoji_acc.append(format(cp, "X"))
+                        if last_emoji == 4:
+                            if emoji_acc[0] == emoji_acc[1] == "1F1E6":
+                                out.append(Emoji(emoji_acc[0]))
+                                out.append(Emoji(emoji_acc[0]))
+                            else:
+                                out.append(Emoji("-".join(emoji_acc)))
+                            emoji_acc = []
+                            last_emoji = 0
+                        else:
+                            last_emoji = 4
+            else:
+                if len(emoji_acc):
+                    out.append(Emoji("-".join(emoji_acc)))
+                    emoji_acc = []
+                    last_emoji = 0
+                buffer += c
+    if not in_tag and buffer:
+        out.append(Text(buffer))
+    # print(list(map(str, out)))
+    return out
 
 
 def parse_args():
@@ -571,7 +514,7 @@ def parse_args():
         epilog='Example: python browser.py "https://www.example.org"',
     )
 
-    parser.add_argument("url", help="URL to visit")
+    parser.add_argument("url", help="URL to visit", default="file://./index.html", nargs="?")
 
     parser.add_argument("-r", "--rtl", help="RTL text rendering", action="store_true")
 

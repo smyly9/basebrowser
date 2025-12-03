@@ -1,5 +1,7 @@
 .vscode
-index.html
+*.html
 cache*
 .venv
 pyrightconfig.json
+text*
+test*
