@@ -12,7 +12,9 @@ WINDOW_WIDTH = 1280
 HSTEP, VSTEP = 13, 18
 LINESPACE_MULT = 1.2
 PARAGRAPH_MULT = 1.25
+HALF_LEADING_MULT = 1.25
 FONTS = {}
+EMOJI_SIZE = 24
 
 
 def get_font(size, weight, style):
@@ -52,15 +54,18 @@ class Emoji:
 class Layout:
     def __init__(self, tokens: list, width: int) -> None:
         self.display_list = []
+        self.line = []
         self.cursor_x = HSTEP
         self.cursor_y = VSTEP
         self.window_width = width
         self.weight = "normal"
         self.style = "roman"
         self.size = 12
+        self.centered = False
         self.update_constants()
         for token in tokens:
             self.token(token)
+        self.flush()
 
     def update_constants(self):
         font = tkinter.font.Font(
@@ -70,12 +75,51 @@ class Layout:
         )
         self.constants = {"sw": font.measure(" "), "ls": font.metrics("linespace")}
 
+    def flush(self):
+        if not self.line:
+            return
+        if self.centered:
+            max_x = self.line[-1][0]
+            start_x = (self.window_width - HSTEP - 5) // 2 - max_x // 2
+            self.line = [(element[0] + start_x, *element[1:]) for element in self.line]
+        metrics = [element[3].metrics() if element[3] else {"ascent": 0, "descent": 0} for element in self.line]
+        max_ascent = max([metric["ascent"] for metric in metrics])
+        max_descent = max([metric["descent"] for metric in metrics])
+        baseline = self.cursor_y + 1.25 * max_ascent
+        for x, word, em, font in self.line:
+            if em:
+                y = baseline - EMOJI_SIZE + 2
+            else:
+                y = baseline - font.metrics("ascent")
+            self.display_list.append((x, y, word, em, font))
+        self.cursor_y = baseline + max_descent * 1.25
+        self.cursor_x = HSTEP
+        self.line = []
+
     def token(self, token):
         if isinstance(token, Text):
             for word in token.text.split():
                 self.word(word)
         elif isinstance(token, Emoji):
             self.emoji(token.emoji)
+        elif token.tag == "br":
+            self.flush()
+        elif token.tag == "/p":
+            self.flush()
+            self.cursor_y += VSTEP
+        elif token.tag.startswith("h1"):
+            self.weight = "bold"
+            self.size += 6
+            self.flush()
+            self.cursor_y += VSTEP
+            if 'class="title"' in token.tag:
+                self.centered = True
+        elif token.tag == "/h1":
+            self.weight = "normal"
+            self.size -= 6
+            self.flush()
+            self.cursor_y += VSTEP
+            self.centered = False
         elif token.tag == "i":
             self.style = "italic"
         elif token.tag == "/i":
@@ -97,17 +141,18 @@ class Layout:
         font = get_font(self.size, self.weight, self.style)
         w = font.measure(word)
         if self.cursor_x + w > self.window_width - HSTEP - 5:
-            self.cursor_y += self.constants["ls"] * LINESPACE_MULT
-            self.cursor_x = HSTEP
-        self.display_list.append((self.cursor_x, self.cursor_y, word, False, font))
+            # self.cursor_y += self.constants["ls"] * LINESPACE_MULT
+            # self.cursor_x = HSTEP
+            self.flush()
+        self.line.append((self.cursor_x, word, False, font))
+        # self.display_list.append((self.cursor_x, self.cursor_y, word, False))
         self.cursor_x += w + self.constants["sw"]
 
     def emoji(self, emoji):
-        self.display_list.append((self.cursor_x, self.cursor_y, emoji, True, None))
-        self.cursor_x += 24
+        self.line.append((self.cursor_x, emoji, True, None))
+        self.cursor_x += EMOJI_SIZE
         if self.cursor_x > self.window_width - HSTEP - 5:
-            self.cursor_y += self.constants["ls"] * LINESPACE_MULT
-            self.cursor_x = HSTEP
+            self.flush()
 
 
 class Browser:
@@ -169,9 +214,9 @@ class Browser:
                     )
                     self.image_cache[img_path] = image
 
-                self.canvas.create_image(x, y, image=image, anchor="w")
+                self.canvas.create_image(x, y, image=image, anchor="nw")
             else:
-                self.canvas.create_text(x, y - self.scroll, text=w, anchor="w", font=f)
+                self.canvas.create_text(x, y - self.scroll, text=w, anchor="nw", font=f)
 
     def resize(self, e):
         if hasattr(self.window, "_after_id"):
@@ -189,7 +234,6 @@ class Browser:
     def scrolldown(self, e):
         self.scroll += SCROLL_STEP if (self.scroll + self.window_height) < self.content_height else 0
         self.draw()
-        print("sd")
 
     def scrollup(self, e):
         self.scroll -= SCROLL_STEP
@@ -212,20 +256,11 @@ def is_emoji(cp: int):
     3 - skin tone/variation modifiers and tags\n
     4 - regional indicator symbols
     """
+    if cp < 0x200D:
+        return 0
+
     if cp == 0x200D:
         return 2
-
-    if cp == 0xFE0F or (0x1F3FB <= cp <= 0x1F3FF):
-        return 3
-
-    if cp == 0x20E3:
-        return 3
-
-    if 0xE0020 <= cp <= 0xE007F:
-        return 3
-
-    if 0x1F1E6 <= cp <= 0x1F1FF:
-        return 4
 
     if (
         0x1F600 <= cp <= 0x1F64F
@@ -236,6 +271,12 @@ def is_emoji(cp: int):
         or 0x2700 <= cp <= 0x27BF
     ):
         return 1
+
+    if 0x1F1E6 <= cp <= 0x1F1FF:
+        return 4
+
+    if cp == 0xFE0F or cp == 0x20E3 or 0x1F3FB <= cp <= 0x1F3FF or 0xE0020 <= cp <= 0xE007F:
+        return 3
 
     return 0
 
@@ -435,6 +476,7 @@ def lex(body: str):
     buffer = ""
     in_tag = False
     in_entity = False
+    in_comment = False
     last_emoji = 0
     emoji_acc = []
     entity_acc = ""
@@ -445,10 +487,18 @@ def lex(body: str):
             if buffer:
                 out.append(Text(buffer))
                 buffer = ""
+        # TODO: make comment parsing better
+        elif in_tag and not buffer and c == "!":
+            in_comment = True
         elif c == ">":
             in_tag = False
-            out.append(Tag(buffer))
+            if in_comment:
+                in_comment = False
+            else:
+                out.append(Tag(buffer))
             buffer = ""
+        elif in_comment:
+            pass
         elif c == "&":
             in_entity = True
         elif in_entity and c != ";":
@@ -504,7 +554,7 @@ def lex(body: str):
                 buffer += c
     if not in_tag and buffer:
         out.append(Text(buffer))
-    # print(list(map(str, out)))
+    # print(list(map(str, out))[:500])
     return out
 
 
