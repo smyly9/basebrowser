@@ -62,6 +62,9 @@ class Layout:
         self.style = "roman"
         self.size = 12
         self.centered = False
+        self.sup = False
+        self.caps = False
+        self.normal_size = 12
         self.update_constants()
         for token in tokens:
             self.token(token)
@@ -75,30 +78,11 @@ class Layout:
         )
         self.constants = {"sw": font.measure(" "), "ls": font.metrics("linespace")}
 
-    def flush(self):
-        if not self.line:
-            return
-        if self.centered:
-            max_x = self.line[-1][0]
-            start_x = (self.window_width - HSTEP - 5) // 2 - max_x // 2
-            self.line = [(element[0] + start_x, *element[1:]) for element in self.line]
-        metrics = [element[3].metrics() if element[3] else {"ascent": 0, "descent": 0} for element in self.line]
-        max_ascent = max([metric["ascent"] for metric in metrics])
-        max_descent = max([metric["descent"] for metric in metrics])
-        baseline = self.cursor_y + 1.25 * max_ascent
-        for x, word, em, font in self.line:
-            if em:
-                y = baseline - EMOJI_SIZE + 2
-            else:
-                y = baseline - font.metrics("ascent")
-            self.display_list.append((x, y, word, em, font))
-        self.cursor_y = baseline + max_descent * 1.25
-        self.cursor_x = HSTEP
-        self.line = []
-
     def token(self, token):
         if isinstance(token, Text):
             for word in token.text.split():
+                if self.caps:
+                    word = word.upper()
                 self.word(word)
         elif isinstance(token, Emoji):
             self.emoji(token.emoji)
@@ -128,28 +112,101 @@ class Layout:
             self.weight = "bold"
         elif token.tag == "/b":
             self.weight = "normal"
-        elif token.tag == "big":
-            self.size += 4
-        elif token.tag == "/big":
-            self.size -= 4
+        elif token.tag == "sup":
+            self.normal_size = self.size
+            self.size = self.size // 2 + 1
+            self.sup = True
+        elif token.tag == "/sup":
+            self.size = self.normal_size
+            self.sup = False
         elif token.tag == "small":
             self.size -= 2
         elif token.tag == "/small":
             self.size += 2
+        elif token.tag == "abbr":
+            self.size -= 2
+            self.caps = True
+            self.weight = "bold"
+        elif token.tag == "/abbr":
+            self.size += 2
+            self.caps = False
+            self.weight = "normal"
+        elif token.tag == "big":
+            self.size += 4
+        elif token.tag == "/big":
+            self.size -= 4
+
+    def flush(self):
+        if not self.line:
+            return
+        if self.centered:
+            max_x = self.line[-1][0]
+            start_x = (self.window_width - HSTEP - 5) // 2 - max_x // 2
+            self.line = [(element[0] + start_x, *element[1:]) for element in self.line]
+        metrics = [element[-1].metrics() if element[-1] else {"ascent": 0, "descent": 0} for element in self.line]
+        ascents = [metric["ascent"] for metric in metrics]
+        max_ascent = max(ascents)
+        mean_ascent = sum(ascents) / len(metrics)
+        max_descent = max([metric["descent"] for metric in metrics])
+        baseline = self.cursor_y + 1.25 * max_ascent
+        for x, word, em, sup, font in self.line:
+            if em:
+                y = baseline - EMOJI_SIZE + 2
+            elif sup:
+                y = baseline - mean_ascent
+            else:
+                y = baseline - font.metrics("ascent")
+            self.display_list.append((x, y, word, em, font))
+        self.cursor_y = baseline + max_descent * 1.25
+        self.cursor_x = HSTEP
+        self.line = []
 
     def word(self, word):
         font = get_font(self.size, self.weight, self.style)
+
         w = font.measure(word)
+        hyphened = False
         if self.cursor_x + w > self.window_width - HSTEP - 5:
-            # self.cursor_y += self.constants["ls"] * LINESPACE_MULT
-            # self.cursor_x = HSTEP
+            if "\N{SOFT HYPHEN}" in word:
+                self.hyphened_word(word, font)
+                hyphened = True
+            else:
+                self.flush()
+        if not hyphened:
+            self.line.append((self.cursor_x, word, False, self.sup, font))
+            self.cursor_x += w + self.constants["sw"]
+        else:
+            hyphened = False
+
+    def hyphened_word(self, word, font):
+        splits = word.split("\N{SOFT HYPHEN}")
+        w = font.measure(splits[0])
+        if self.cursor_x + w < self.window_width - HSTEP - 5:
+            self.line.append((self.cursor_x, splits[0], False, self.sup, font))
+            self.cursor_x += w
+        else:
             self.flush()
-        self.line.append((self.cursor_x, word, False, font))
-        # self.display_list.append((self.cursor_x, self.cursor_y, word, False))
-        self.cursor_x += w + self.constants["sw"]
+            self.line.append((self.cursor_x, splits[0], False, self.sup, font))
+            self.cursor_x += w
+
+        for i, s in enumerate(splits[1:]):
+            w = font.measure(s)
+            if self.cursor_x + w < self.window_width - HSTEP - 5:
+                self.line[-1] = (self.line[-1][0], self.line[-1][1] + s, *self.line[-1][2:])
+                self.cursor_x += w
+            elif len(self.line) == 0:
+                self.line.append((self.cursor_x, s + "-", False, self.sup, font))
+                self.flush()
+            else:
+                self.line[-1] = (self.line[-1][0], self.line[-1][1] + "-", *self.line[-1][2:])
+                self.flush()
+                self.line.append((self.cursor_x, s, False, self.sup, font))
+                self.cursor_x += w
+        if len(self.line) >= 1:
+            self.cursor_x += self.constants["sw"]
 
     def emoji(self, emoji):
-        self.line.append((self.cursor_x, emoji, True, None))
+        self.line.append((self.cursor_x, emoji, True, self.sup, None))
         self.cursor_x += EMOJI_SIZE
         if self.cursor_x > self.window_width - HSTEP - 5:
             self.flush()
