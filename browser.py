@@ -28,31 +28,222 @@ def get_font(size, weight, style):
 
 
 class Text:
-    def __init__(self, text):
+    def __init__(self, text: str, parent):
         self.text = text
+        self.parent = parent
+        self.children = []
 
-    def __str__(self) -> str:
-        return "Text " + self.text
+    # def __str__(self) -> str:
+    #     return "Text " + self.text
+
+    def __repr__(self):
+        return repr(self.text)
 
 
-class Tag:
-    def __init__(self, tag):
+class Element:
+    def __init__(self, tag, attributes, parent):
         self.tag = tag
+        self.parent = parent
+        self.children = []
+        self.attributes = attributes
 
-    def __str__(self) -> str:
-        return "Tag " + self.tag
+    # def __str__(self) -> str:
+    #     return "Tag " + self.tag
+
+    def __repr__(self):
+        return "<" + self.tag + ">"
 
 
 class Emoji:
-    def __init__(self, emoji):
+    def __init__(self, emoji: str, parent):
         self.emoji = emoji
+        self.parent = parent
+        self.children = []
 
     def __str__(self) -> str:
         return "Emoji " + self.emoji
 
 
+class HTMLParser:
+    SELF_CLOSING_TAGS = [
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    ]
+
+    def __init__(self, body: str):
+        self.body = body
+        self.unfinished = []
+
+    def add_text(self, text: str):
+        if not self.unfinished or text.isspace():
+            return
+        parent = self.unfinished[-1]
+        node = Text(text, parent)
+        parent.children.append(node)
+
+    def add_emoji(self, emoji: str):
+        parent = self.unfinished[-1]
+        node = Emoji(emoji, parent)
+        parent.children.append(node)
+
+    def get_attributes(self, text: str):
+        tag, others = text.split(" ", 1) if " " in text else [text, ""]
+        tag = tag.casefold()
+        attributes = {}
+        while len(others):
+            others = others.strip()
+            if others == "/":
+                others = ""
+                continue
+            head, tail = others.split("=", 1) if "=" in others else [others, ""]
+            while " " in head:
+                first, rest = head.split(" ", 1)
+                attributes[first.casefold()] = ""
+                head = rest
+            if head:
+                if not tail.startswith('"') and not tail.startswith("'"):
+                    others = ""
+                else:
+                    value, others = tail[1:].split(tail[0], 1)
+                    attributes[head.casefold()] = value
+
+        return tag, attributes
+
+    def add_tag(self, tag: str):
+        tag, attributes = self.get_attributes(tag)
+        if tag.startswith("!"):
+            return
+        elif tag.startswith("/"):
+            if len(self.unfinished) == 1:
+                return
+            node = self.unfinished.pop()
+            parent = self.unfinished[-1]
+            parent.children.append(node)
+        elif tag in self.SELF_CLOSING_TAGS:
+            parent = self.unfinished[-1]
+            node = Element(tag, attributes, parent)
+            parent.children.append(node)
+        else:
+            parent = self.unfinished[-1] if self.unfinished else None
+            node = Element(tag.casefold(), attributes, parent)
+            self.unfinished.append(node)
+
+    def finish(self):
+        while len(self.unfinished) > 1:
+            node = self.unfinished.pop()
+            parent = self.unfinished[-1]
+            parent.children.append(node)
+        return self.unfinished.pop()
+
+    def parse(self):
+        buffer = ""
+        in_tag = False
+        in_entity = False
+        in_comment = False
+        last_emoji = 0
+        emoji_acc = []
+        entity_acc = ""
+        for c in self.body:
+            if c == "<":
+                in_tag = True
+                if buffer:
+                    # out.append(Text(buffer))
+                    self.add_text(buffer)
+                    buffer = ""
+            elif in_tag and not buffer and c == "!":
+                in_comment = True
+            elif c == ">":
+                in_tag = False
+                if in_comment:
+                    in_comment = False
+                else:
+                    # out.append(Element(buffer))
+                    self.add_tag(buffer)
+                buffer = ""
+            elif in_comment:
+                pass
+            elif c == "&":
+                in_entity = True
+            elif in_entity and c != ";":
+                entity_acc += c
+                if len(entity_acc) >= 5:
+                    in_entity = False
+                    buffer += "&" + entity_acc
+                    # out.append(Text(buffer))
+                    self.add_text(buffer)
+                    entity_acc = buffer = ""
+            elif in_entity and c == ";":
+                in_entity = False
+                buffer = "<" if entity_acc == "lt" else ">"
+                # out.append(Text(buffer))
+                self.add_text(buffer)
+                entity_acc = buffer = ""
+            else:
+                cp = ord(c)
+                typ = is_emoji(cp)
+                if typ:
+                    if buffer:
+                        # out.append(Text(buffer))
+                        self.add_text(buffer)
+                        buffer = ""
+                    match typ:
+                        case 1:
+                            if len(emoji_acc) and last_emoji != 2:
+                                # out.append(Emoji("-".join(emoji_acc)))
+                                self.add_emoji("-".join(emoji_acc))
+                                emoji_acc = [format(cp, "X")]
+                            else:
+                                emoji_acc.append(format(cp, "X"))
+                            last_emoji = 1
+                        case 2:
+                            last_emoji = 2
+                            emoji_acc.append(format(cp, "X"))
+                        case 3:
+                            last_emoji = 3
+                            emoji_acc.append(format(cp, "X"))
+                        case 4:
+                            emoji_acc.append(format(cp, "X"))
+                            if last_emoji == 4:
+                                if emoji_acc[0] == emoji_acc[1] == "1F1E6":
+                                    self.add_emoji(emoji_acc[0])
+                                    self.add_emoji(emoji_acc[0])
+                                    # out.append(Emoji(emoji_acc[0]))
+                                    # out.append(Emoji(emoji_acc[0]))
+                                else:
+                                    # out.append(Emoji("-".join(emoji_acc)))
+                                    self.add_emoji("-".join(emoji_acc))
+                                emoji_acc = []
+                                last_emoji = 0
+                            else:
+                                last_emoji = 4
+                else:
+                    if len(emoji_acc):
+                        self.add_emoji("-".join(emoji_acc))
+                        # out.append(Emoji("-".join(emoji_acc)))
+                        emoji_acc = []
+                        last_emoji = 0
+                    buffer += c
+        if not in_tag and buffer:
+            # out.append(Text(buffer))
+            self.add_text(buffer)
+        # print(list(map(str, out))[:500])
+        return self.finish()
+
+
 class Layout:
-    def __init__(self, tokens: list, width: int) -> None:
+    def __init__(self, nodes, width: int) -> None:
         self.display_list = []
         self.line = []
         self.cursor_x = HSTEP
@@ -66,8 +257,8 @@ class Layout:
         self.caps = False
         self.normal_size = 12
         self.update_constants()
-        for token in tokens:
-            self.token(token)
+        self.nodes = nodes
+        self.recurse(nodes)
         self.flush()
 
     def update_constants(self):
@@ -78,63 +269,72 @@ class Layout:
         )
         self.constants = {"sw": font.measure(" "), "ls": font.metrics("linespace")}
 
-    def token(self, token):
-        if isinstance(token, Text):
-            for word in token.text.split():
-                if self.caps:
-                    word = word.upper()
-                self.word(word)
-        elif isinstance(token, Emoji):
-            self.emoji(token.emoji)
-        elif token.tag == "br":
+    def open_tag(self, tag: str, attrs: dict):
+        if tag == "br":
             self.flush()
-        elif token.tag == "/p":
-            self.flush()
-            self.cursor_y += VSTEP
-        elif token.tag.startswith("h1"):
+        elif tag.startswith("h1"):
             self.weight = "bold"
             self.size += 6
             self.flush()
             self.cursor_y += VSTEP
-            if 'class="title"' in token.tag:
+            if attrs.get("class", None) == "title":
                 self.centered = True
-        elif token.tag == "/h1":
+        elif tag == "i":
+            self.style = "italic"
+        elif tag == "b":
+            self.weight = "bold"
+        elif tag == "sup":
+            self.normal_size = self.size
+            self.size = self.size // 2 + 1
+            self.sup = True
+        elif tag == "small":
+            self.size -= 2
+        elif tag == "abbr":
+            self.size -= 2
+            self.caps = True
+            self.weight = "bold"
+        elif tag == "big":
+            self.size += 4
+
+    def close_tag(self, tag):
+        if tag == "p":
+            self.flush()
+            self.cursor_y += VSTEP
+        elif tag == "h1":
             self.weight = "normal"
             self.size -= 6
             self.flush()
             self.cursor_y += VSTEP
             self.centered = False
-        elif token.tag == "i":
-            self.style = "italic"
-        elif token.tag == "/i":
+        elif tag == "i":
             self.style = "roman"
-        elif token.tag == "b":
-            self.weight = "bold"
-        elif token.tag == "/b":
+        elif tag == "b":
             self.weight = "normal"
-        elif token.tag == "sup":
-            self.normal_size = self.size
-            self.size = self.size // 2 + 1
-            self.sup = True
-        elif token.tag == "/sup":
+        elif tag == "sup":
             self.size = self.normal_size
             self.sup = False
-        elif token.tag == "small":
-            self.size -= 2
-        elif token.tag == "/small":
+        elif tag == "small":
             self.size += 2
-        elif token.tag == "abbr":
-            self.size -= 2
-            self.caps = True
-            self.weight = "bold"
-        elif token.tag == "/abbr":
+        elif tag == "abbr":
             self.size += 2
             self.caps = False
             self.weight = "normal"
-        elif token.tag == "big":
-            self.size += 4
-        elif token.tag == "/big":
+        elif tag == "big":
             self.size -= 4
+
+    def recurse(self, node: Text | Emoji | Element):
+        if isinstance(node, Text):
+            if self.caps:
+                node.text = node.text.upper()
+            for word in node.text.split(" "):
+                self.word(word)
+        elif isinstance(node, Emoji):
+            self.emoji(node.emoji)
+        else:
+            self.open_tag(node.tag, node.attributes)
+            for child in node.children:
+                self.recurse(child)
+            self.close_tag(node.tag)
 
     def flush(self):
         if not self.line:
@@ -233,12 +433,12 @@ class Browser:
 
     def load(self, url):
         body = url.request()
-        self.tokens = lex(body)
+        self.nodes = HTMLParser(body).parse()
         self.load_display()
         self.draw()
 
     def load_display(self):
-        self.display_list = Layout(self.tokens, self.window_width).display_list
+        self.display_list = Layout(self.nodes, self.window_width).display_list
         self.content_height = 0 if len(self.display_list) == 0 else self.display_list[-1][1]
 
     def draw_scrollbar(self):
@@ -529,92 +729,6 @@ class URL:
             return ""
 
 
-def lex(body: str):
-    buffer = ""
-    in_tag = False
-    in_entity = False
-    in_comment = False
-    last_emoji = 0
-    emoji_acc = []
-    entity_acc = ""
-    out = []
-    for c in body:
-        if c == "<":
-            in_tag = True
-            if buffer:
-                out.append(Text(buffer))
-                buffer = ""
-        # TODO: make comment parsing better
-        elif in_tag and not buffer and c == "!":
-            in_comment = True
-        elif c == ">":
-            in_tag = False
-            if in_comment:
-                in_comment = False
-            else:
-                out.append(Tag(buffer))
-            buffer = ""
-        elif in_comment:
-            pass
-        elif c == "&":
-            in_entity = True
-        elif in_entity and c != ";":
-            entity_acc += c
-            if len(entity_acc) >= 5:
-                in_entity = False
-                buffer += "&" + entity_acc
-                out.append(Text(buffer))
-                entity_acc = buffer = ""
-        elif in_entity and c == ";":
-            in_entity = False
-            buffer = "<" if entity_acc == "lt" else ">"
-            out.append(Text(buffer))
-            entity_acc = buffer = ""
-        else:
-            cp = ord(c)
-            typ = is_emoji(cp)
-            if typ:
-                if buffer:
-                    out.append(Text(buffer))
-                    buffer = ""
-                match typ:
-                    case 1:
-                        if len(emoji_acc) and last_emoji != 2:
-                            out.append(Emoji("-".join(emoji_acc)))
-                            emoji_acc = [format(cp, "X")]
-                        else:
-                            emoji_acc.append(format(cp, "X"))
-                        last_emoji = 1
-                    case 2:
-                        last_emoji = 2
-                        emoji_acc.append(format(cp, "X"))
-                    case 3:
-                        last_emoji = 3
-                        emoji_acc.append(format(cp, "X"))
-                    case 4:
-                        emoji_acc.append(format(cp, "X"))
-                        if last_emoji == 4:
-                            if emoji_acc[0] == emoji_acc[1] == "1F1E6":
-                                out.append(Emoji(emoji_acc[0]))
-                                out.append(Emoji(emoji_acc[0]))
-                            else:
-                                out.append(Emoji("-".join(emoji_acc)))
-                            emoji_acc = []
-                            last_emoji = 0
-                        else:
-                            last_emoji = 4
-            else:
-                if len(emoji_acc):
-                    out.append(Emoji("-".join(emoji_acc)))
-                    emoji_acc = []
-                    last_emoji = 0
-                buffer += c
-    if not in_tag and buffer:
-        out.append(Text(buffer))
-    # print(list(map(str, out))[:500])
-    return out
-
-
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Browsy browser.",
@@ -629,7 +743,18 @@ def parse_args():
     return args.url, args.rtl
 
 
+def print_tree(node, indent=0, times=0):
+    if times > 1:
+        return
+    print(" " * indent, node)
+    for child in node.children:
+        print_tree(child, indent + 2, times + 1)
+
+
 if __name__ == "__main__":
     url, is_rtl = parse_args()
     Browser(is_rtl).load(URL(url))
     tkinter.mainloop()
+    # body = URL(url).request()
+    # nodes = HTMLParser(body).parse()
+    # print_tree(nodes, 0, 0)
