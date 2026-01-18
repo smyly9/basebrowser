@@ -16,6 +16,8 @@ HALF_LEADING_MULT = 1.25
 FONTS = {}
 EMOJI_SIZE = 24
 
+PRINT_DEPTH = 6
+
 
 def get_font(size, weight, style):
     key = size, weight, style
@@ -25,6 +27,15 @@ def get_font(size, weight, style):
         FONTS[key] = (font, label)
         return font
     return FONTS[key][0]
+
+
+def print_tree(node, indent=0, depth=0):
+    if depth > PRINT_DEPTH:
+        return
+    if isinstance(node, Element):
+        print(" " * indent, node)
+    for child in node.children:
+        print_tree(child, indent + 2, depth + 1)
 
 
 class Text:
@@ -71,6 +82,7 @@ class HTMLParser:
     def __init__(self, body: str):
         self.body = body
         self.unfinished = []
+        self.script = False
 
     def implicit_tags(self, tag):
         while True:
@@ -88,7 +100,7 @@ class HTMLParser:
                 break
 
     def add_text(self, text: str):
-        if not self.unfinished or text.isspace():
+        if not self.unfinished or text.isspace() or text == "":
             return
         self.implicit_tags(None)
         parent = self.unfinished[-1]
@@ -131,6 +143,10 @@ class HTMLParser:
         if tag.startswith("/"):
             if len(self.unfinished) == 1:
                 return
+            if tag == "/script":
+                self.script = False
+            if not self.unfinished[-1].tag == tag[1:]:
+                self.add_tag(tag[1:])
             node = self.unfinished.pop()
             parent = self.unfinished[-1]
             parent.children.append(node)
@@ -139,6 +155,12 @@ class HTMLParser:
             node = Element(tag, attributes, parent)
             parent.children.append(node)
         else:
+            if tag == "script":
+                self.script = True
+            if tag == "p" and self.unfinished[-1].tag == ["p"] or tag == "li" and self.unfinished[-1].tag == "li":
+                node = self.unfinished.pop()
+                parent = self.unfinished[-1]
+                parent.children.append(node)
             parent = self.unfinished[-1] if self.unfinished else None
             node = Element(tag.casefold(), attributes, parent)
             self.unfinished.append(node)
@@ -157,30 +179,50 @@ class HTMLParser:
         in_tag = False
         in_entity = False
         in_comment = False
+        prob_script_tag = False
         last_emoji = 0
         emoji_acc = []
         entity_acc = ""
+        script_acc = ""
         for c in self.body:
             if c == "<":
-                in_tag = True
-                if buffer:
-                    # out.append(Text(buffer))
-                    self.add_text(buffer)
-                    buffer = ""
+                if self.script:
+                    prob_script_tag = True
+                    script_acc = "<"
+                else:
+                    in_tag = True
+                    if buffer:
+                        # out.append(Text(buffer))
+                        self.add_text(buffer)
+                        buffer = ""
             elif in_tag and not buffer and c == "!":
                 in_comment = True
             elif c == ">":
-                in_tag = False
-                if in_comment:
-                    in_comment = False
+                if prob_script_tag:
+                    if script_acc == "</script":
+                        self.add_text(buffer)
+                        buffer = ""
+                        self.add_tag("/script")
+                        self.script = False
+                        script_acc = ""
+                    else:
+                        buffer += script_acc + c
+                        script_acc = ""
+                    prob_script_tag = False
+                elif self.script:
+                    buffer += c
                 else:
-                    # out.append(Element(buffer))
-                    self.add_tag(buffer)
-                buffer = ""
+                    in_tag = False
+                    if in_comment:
+                        in_comment = False
+                    else:
+                        # out.append(Element(buffer))
+                        self.add_tag(buffer)
+                    buffer = ""
             elif in_comment:
                 pass
             elif c == "&":
-                in_entity = True
+                in_entity = not self.script
             elif in_entity and c != ";":
                 entity_acc += c
                 if len(entity_acc) >= 5:
@@ -239,7 +281,10 @@ class HTMLParser:
                         # out.append(Emoji("-".join(emoji_acc)))
                         emoji_acc = []
                         last_emoji = 0
-                    buffer += c
+                    if prob_script_tag:
+                        script_acc += c
+                    else:
+                        buffer += c
         if not in_tag and buffer:
             # out.append(Text(buffer))
             self.add_text(buffer)
@@ -746,14 +791,6 @@ def parse_args():
 
     args = parser.parse_args()
     return args.url, args.rtl
-
-
-def print_tree(node, indent=0, times=0):
-    if times > 1:
-        return
-    print(" " * indent, node)
-    for child in node.children:
-        print_tree(child, indent + 2, times + 1)
 
 
 if __name__ == "__main__":
